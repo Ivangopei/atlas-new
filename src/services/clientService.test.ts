@@ -3,6 +3,7 @@ import {
   countByProgram,
   filterClients,
   fromApiRow,
+  summarizeClient,
   toCreateBody,
   validateClientInput,
   validateLoginInput,
@@ -136,5 +137,24 @@ describe('filterClients and countByProgram (ATL-3)', () => {
   it('counts clients per program tab', () => {
     expect(countByProgram(clients, 'eb3')).toBe(2)
     expect(countByProgram(clients, 'h2a')).toBe(1)
+  })
+})
+
+describe('summarizeClient (ATL-4)', () => {
+  it('counts open and overdue tasks and the document checklist', () => {
+    const tasks = [
+      { status: 'todo', overdue: true },
+      { status: 'waiting', overdue: false },
+      { status: 'done', overdue: true },
+    ]
+    const docs = [{ status: 'received' }, { status: 'expiring' }, { status: 'missing' }, { status: 'waiting' }, { status: 'missing' }]
+
+    expect(summarizeClient(tasks, docs)).toEqual({
+      openTasks: 2, overdueTasks: 1, documentsReceived: 2, documentsNeeded: 3,
+    })
+  })
+
+  it('works for a brand new client with nothing yet', () => {
+    expect(summarizeClient([], [])).toEqual({ openTasks: 0, overdueTasks: 0, documentsReceived: 0, documentsNeeded: 0 })
   })
 })

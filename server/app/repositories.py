@@ -95,6 +95,35 @@ def create_client(conn, client: ClientCreate) -> dict:
     return get_client(conn, client_id)
 
 
+def update_client(conn, client_id: int, client: ClientCreate) -> dict | None:
+    """Update the client's fields and replace its programs. Contacts are edited on their own."""
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE clients SET name = %s, type = %s, industry = %s, location = %s, status = %s
+            WHERE id = %s
+            RETURNING id
+            """,
+            (client.name, client.type, client.industry, client.location, client.status, client_id),
+        ).fetchone()
+        if row is None:
+            return None
+
+        conn.execute("DELETE FROM client_programs WHERE client_id = %s", (client_id,))
+        for program in client.programs:
+            conn.execute(
+                "INSERT INTO client_programs (client_id, program) VALUES (%s, %s)",
+                (client_id, program),
+            )
+    return get_client(conn, client_id)
+
+
+def delete_client(conn, client_id: int) -> bool:
+    # contacts, tasks, projects, documents etc. go with it (ON DELETE CASCADE)
+    row = conn.execute("DELETE FROM clients WHERE id = %s RETURNING id", (client_id,)).fetchone()
+    return row is not None
+
+
 TASK_SELECT = """
     SELECT
         t.id,

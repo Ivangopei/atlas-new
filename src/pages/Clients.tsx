@@ -1,36 +1,29 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import {
   ALL_PROGRAMS,
+  clientStatusLabels,
   countByProgram,
   fetchClients,
   filterClients,
+  programLabels,
   saveClient,
+  updateClient,
   validateClientInput,
 } from '../services/clientService'
-import type { Client, ClientFilters, ClientStatus, ClientType, Program } from '../services/clientService'
+import type { Client, ClientFilters, ClientStatus, ClientType } from '../services/clientService'
 
 // clients page (ATL-2, ATL-3). validation + filters are in services/clientService.ts
 
-const programLabels: Record<Program, string> = {
-  h2a: 'H-2A',
-  h2b: 'H-2B',
-  eb3: 'EB-3',
-}
-
-const statusLabels: Record<ClientStatus, string> = {
-  active: 'Active',
-  waiting: 'Waiting on client',
-  onboarding: 'Onboarding',
-}
-
 type AddClientModalProps = {
+  existing?: Client // set when editing
   onClose: () => void
   onSaved: (client: Client) => void
 }
 
-function AddClientModal({ onClose, onSaved }: AddClientModalProps) {
-  const [clientType, setClientType] = useState<ClientType>('business')
+export function AddClientModal({ existing, onClose, onSaved }: AddClientModalProps) {
+  const [clientType, setClientType] = useState<ClientType>(existing?.type ?? 'business')
   const [errors, setErrors] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
 
@@ -57,7 +50,7 @@ function AddClientModal({ onClose, onSaved }: AddClientModalProps) {
     setSaving(true)
     setErrors([])
     try {
-      const saved = await saveClient(input)
+      const saved = existing ? await updateClient(existing.id, input) : await saveClient(input)
       onSaved(saved)
     } catch (err) {
       // e.g. server validation error, database down, or lost connection
@@ -75,7 +68,7 @@ function AddClientModal({ onClose, onSaved }: AddClientModalProps) {
     >
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="add-client-title">
         <div className="modal-header">
-          <h3 id="add-client-title">Add client</h3>
+          <h3 id="add-client-title">{existing ? 'Edit client' : 'Add client'}</h3>
           <button className="modal-close" onClick={onClose} aria-label="Close">×</button>
         </div>
 
@@ -113,33 +106,35 @@ function AddClientModal({ onClose, onSaved }: AddClientModalProps) {
               <label htmlFor="client-name">
                 {clientType === 'business' ? 'Company name' : 'Full name'}
               </label>
-              <input id="client-name" name="name" type="text" maxLength={200} autoFocus />
+              <input id="client-name" name="name" type="text" maxLength={200} defaultValue={existing?.name} autoFocus />
             </div>
 
             {clientType === 'business' && (
               <div className="form-field">
                 <label htmlFor="client-industry">Industry</label>
-                <input id="client-industry" name="industry" type="text" placeholder="e.g. Agriculture" />
+                <input id="client-industry" name="industry" type="text" placeholder="e.g. Agriculture" defaultValue={existing?.industry} />
               </div>
             )}
 
             <div className="form-field">
               <label htmlFor="client-location">Location</label>
-              <input id="client-location" name="location" type="text" placeholder="City, State" />
+              <input id="client-location" name="location" type="text" placeholder="City, State" defaultValue={existing?.location} />
             </div>
 
-            <div className="form-field">
-              <label htmlFor="client-contact">
-                {clientType === 'business' ? 'Primary contact' : 'Email or phone'}
-              </label>
-              <input id="client-contact" name="contact" type="text" />
-            </div>
+            {!existing && (
+              <div className="form-field">
+                <label htmlFor="client-contact">
+                  {clientType === 'business' ? 'Primary contact' : 'Email or phone'}
+                </label>
+                <input id="client-contact" name="contact" type="text" />
+              </div>
+            )}
 
             <fieldset className="form-field program-options">
               <legend className="form-label">Programs</legend>
               {ALL_PROGRAMS.map((program) => (
                 <label className="checkbox-option" key={program}>
-                  <input type="checkbox" name="programs" value={program} />
+                  <input type="checkbox" name="programs" value={program} defaultChecked={existing?.programs.includes(program)} />
                   {programLabels[program]}
                 </label>
               ))}
@@ -147,7 +142,7 @@ function AddClientModal({ onClose, onSaved }: AddClientModalProps) {
 
             <div className="form-field">
               <label htmlFor="client-status">Status</label>
-              <select id="client-status" name="status" defaultValue="onboarding">
+              <select id="client-status" name="status" defaultValue={existing?.status ?? 'onboarding'}>
                 <option value="onboarding">Onboarding</option>
                 <option value="active">Active</option>
                 <option value="waiting">Waiting on client</option>
@@ -157,7 +152,7 @@ function AddClientModal({ onClose, onSaved }: AddClientModalProps) {
 
           <div className="modal-footer">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-            <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Add client'}</button>
+            <button type="submit" disabled={saving}>{saving ? 'Saving…' : existing ? 'Save changes' : 'Add client'}</button>
           </div>
         </form>
       </div>
@@ -309,7 +304,7 @@ function Clients() {
             {!loading && visibleClients.map((client) => (
               <tr key={client.id}>
                 <td>
-                  <div className="client-name">{client.name}</div>
+                  <Link className="client-name client-link" to={`/clients/${client.id}`}>{client.name}</Link>
                   <div className="client-meta">
                     {client.type === 'business'
                       ? `Business${client.industry ? ', ' + client.industry : ''}${client.location ? ', ' + client.location : ''}`
@@ -332,7 +327,7 @@ function Clients() {
 
                 <td>
                   <span className={`status-badge status-${client.status}`}>
-                    {statusLabels[client.status]}
+                    {clientStatusLabels[client.status]}
                   </span>
                 </td>
 

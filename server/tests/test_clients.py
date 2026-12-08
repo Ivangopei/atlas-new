@@ -114,3 +114,51 @@ def test_post_requires_sign_in(monkeypatch):
     main.app.dependency_overrides.clear()
     response = TestClient(main.app).post("/api/clients", json={"name": "X", "type": "business"})
     assert response.status_code == 401
+
+
+# GET one / PUT / DELETE (ATL-2 manage, ATL-4 client page)
+
+def test_get_one_client(api, monkeypatch):
+    http, _ = api
+    monkeypatch.setattr(repositories, "get_client", lambda conn, client_id: {"id": client_id, "name": "ABC"})
+    assert http.get("/api/clients/1").json() == {"id": 1, "name": "ABC"}
+
+
+def test_get_missing_client_returns_404(api, monkeypatch):
+    http, _ = api
+    monkeypatch.setattr(repositories, "get_client", lambda conn, client_id: None)
+    assert http.get("/api/clients/999").status_code == 404
+
+
+def test_update_client(api, monkeypatch):
+    http, _ = api
+    monkeypatch.setattr(repositories, "update_client",
+                        lambda conn, client_id, client: {"id": client_id, **client.model_dump()})
+
+    response = http.put("/api/clients/1", json={"name": "ABC Mfg", "type": "business", "programs": ["h2a"]})
+
+    assert response.status_code == 200
+    assert response.json()["programs"] == ["h2a"]
+
+
+def test_update_with_invalid_data_returns_422(api):
+    http, _ = api
+    assert http.put("/api/clients/1", json={"name": "", "type": "business"}).status_code == 422
+
+
+def test_update_missing_client_returns_404(api, monkeypatch):
+    http, _ = api
+    monkeypatch.setattr(repositories, "update_client", lambda conn, client_id, client: None)
+    assert http.put("/api/clients/999", json={"name": "X", "type": "business"}).status_code == 404
+
+
+def test_delete_client(api, monkeypatch):
+    http, _ = api
+    monkeypatch.setattr(repositories, "delete_client", lambda conn, client_id: True)
+    assert http.delete("/api/clients/1").status_code == 204
+
+
+def test_delete_missing_client_returns_404(api, monkeypatch):
+    http, _ = api
+    monkeypatch.setattr(repositories, "delete_client", lambda conn, client_id: False)
+    assert http.delete("/api/clients/999").status_code == 404
