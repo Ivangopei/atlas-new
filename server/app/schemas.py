@@ -5,7 +5,7 @@ If a rule fails, FastAPI answers 422 with a message saying which field is wrong,
 so bad data never reaches the database.
 """
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -15,6 +15,7 @@ ClientType = Literal["business", "individual"]
 ClientStatus = Literal["active", "waiting", "onboarding"]
 TaskStatus = Literal["todo", "in-progress", "waiting", "done"]
 TaskPriority = Literal["high", "medium", "low"]
+FollowUpMethod = Literal["call", "email", "meeting"]
 
 
 def _clean(value: str | None) -> str | None:
@@ -144,4 +145,29 @@ class ContactCreate(BaseModel):
     def email_looks_valid(cls, value: str | None) -> str | None:
         if value and ("@" not in value or "." not in value.split("@")[-1]):
             raise ValueError("Email doesn't look valid.")
+        return value
+
+
+class FollowUpCreate(BaseModel):
+    """ATL-7: a call, email or meeting with a contact, due at a certain time."""
+
+    contact_id: int
+    subject: str = Field(max_length=200)
+    method: FollowUpMethod
+    due_at: datetime
+
+    @field_validator("subject")
+    @classmethod
+    def subject_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Subject is required.")
+        return value
+
+    @field_validator("due_at")
+    @classmethod
+    def needs_timezone(cls, value: datetime) -> datetime:
+        # the browser sends UTC, a time without a zone would get saved as server time
+        if value.tzinfo is None:
+            raise ValueError("Due date needs a timezone.")
         return value
