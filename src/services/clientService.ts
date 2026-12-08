@@ -9,6 +9,18 @@ export type Program = 'h2a' | 'h2b' | 'eb3'
 
 export const ALL_PROGRAMS: Program[] = ['h2a', 'h2b', 'eb3']
 
+export const programLabels: Record<Program, string> = {
+  h2a: 'H-2A',
+  h2b: 'H-2B',
+  eb3: 'EB-3',
+}
+
+export const clientStatusLabels: Record<ClientStatus, string> = {
+  active: 'Active',
+  waiting: 'Waiting on client',
+  onboarding: 'Onboarding',
+}
+
 // What the Clients page shows for each row.
 export type Client = {
   id: number
@@ -161,4 +173,34 @@ export async function saveClient(input: NewClientInput): Promise<Client> {
     body: JSON.stringify(toCreateBody(input)),
   })
   return fromApiRow(row)
+}
+
+export async function fetchClient(id: number): Promise<Client> {
+  return fromApiRow(await apiRequest<ClientRow>(`/api/clients/${id}`))
+}
+
+export async function updateClient(id: number, input: NewClientInput): Promise<Client> {
+  const row = await apiRequest<ClientRow>(`/api/clients/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(toCreateBody(input)),
+  })
+  return fromApiRow(row)
+}
+
+export async function deleteClient(id: number): Promise<void> {
+  await apiRequest(`/api/clients/${id}`, { method: 'DELETE' })
+}
+
+// numbers for the top of the client page (ATL-4)
+export function summarizeClient(
+  tasks: { status: string; overdue: boolean }[],
+  documents: { status: string }[],
+) {
+  const open = tasks.filter((task) => task.status !== 'done')
+  return {
+    openTasks: open.length,
+    overdueTasks: open.filter((task) => task.overdue).length,
+    documentsReceived: documents.filter((doc) => doc.status === 'received' || doc.status === 'expiring').length,
+    documentsNeeded: documents.filter((doc) => doc.status === 'missing' || doc.status === 'waiting').length,
+  }
 }

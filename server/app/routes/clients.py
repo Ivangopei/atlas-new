@@ -29,3 +29,22 @@ def create_client(client: ClientCreate):
     # `client` has already passed every rule in schemas.ClientCreate by the time we get here.
     with get_connection() as conn:
         return repositories.create_client(conn, client)
+
+
+@router.put("/{client_id}")
+def update_client(client_id: int, client: ClientCreate):
+    with get_connection() as conn:
+        updated = repositories.update_client(conn, client_id, client)
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Client not found.")
+    return updated
+
+
+@router.delete("/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_client(client_id: int):
+    with get_connection() as conn:
+        deleted = repositories.delete_client(conn, client_id)
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Client not found.")

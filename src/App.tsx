@@ -2,6 +2,7 @@ import { useState } from 'react'
 import {BrowserRouter, Routes, Route, Link, useLocation} from 'react-router-dom'
 import Dashboard from './pages/Dashboard'
 import Clients from './pages/Clients'
+import ClientDetail from './pages/ClientDetail'
 import Tasks from './pages/Tasks'
 import FollowUps from './pages/FollowUps'
 import News from './pages/News'
@@ -29,15 +30,18 @@ function TopBar() {
     '/news': 'News',
     '/projects': 'Projects',
     '/contacts': 'Contacts',
+    '/documents': 'Documents',
     '/activity': 'Activity',
     '/settings': 'Settings',
   }
 
   let pageName = pageNames[location.pathname] || 'Atlas'
 
-  // /projects/3 isn't in the list above, but it's still part of Projects
+  // /projects/3 and /clients/3 aren't in the list above
   if (location.pathname.startsWith('/projects/')) {
     pageName = 'Projects'
+  } else if (location.pathname.startsWith('/clients/')) {
+    pageName = 'Client'
   }
 
   return (
@@ -113,6 +117,7 @@ function Workspace() {
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/clients" element={<Clients />} />
+            <Route path="/clients/:clientId" element={<ClientDetail />} />
             <Route path="/tasks" element={<Tasks />} />
             <Route path="/follow-ups" element={<FollowUps />} />
             <Route path="/news" element={<News />} />
