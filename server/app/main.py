@@ -4,8 +4,10 @@ Architecture (layers, top to bottom):
   routes/        HTTP layer: URLs, status codes, JSON in/out
   schemas.py     Validation rules for incoming data (Pydantic models)
   security.py    Password hashing, login tokens, and the sign-in guard
-  repositories.py / routes' SQL   Data layer: the only code that talks to PostgreSQL
+  repositories.py  Data layer: the SQL (projects.py still has its own, it's read only)
   db.py          Opens database connections from DATABASE_URL
+
+Every request also goes through log_requests below (request id + timing).
 
 Design patterns used:
   - Layered architecture (above): each layer only calls the one below it.
