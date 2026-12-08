@@ -1,29 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { fetchContacts, formatLastContacted } from '../services/contactService'
+import type { Contact } from '../services/contactService'
+import {
+  completeFollowUp,
+  fetchFollowUps,
+  formatDue,
+  groupFor,
+  saveFollowUp,
+  searchFollowUps,
+  splitByDone,
+  validateFollowUpInput,
+} from '../services/followUpService'
+import type { FollowUp, FollowUpGroup, FollowUpMethod } from '../services/followUpService'
 
-type FollowUpMethod = 'call' | 'email' | 'meeting'
-type FollowUpGroup = 'overdue' | 'today' | 'this-week' | 'later'
-
-type FollowUp = {
-  id: number
-  subject: string
-  contact: string
-  company: string
-  method: FollowUpMethod
-  group: FollowUpGroup
-  due: string
-  lastContacted: string
-}
-
-const initialFollowUps: FollowUp[] = [
-  { id: 1, subject: 'Check on signed job descriptions', contact: 'Sarah Miller', company: 'XYZ Logistics', method: 'email', group: 'overdue', due: 'Sep 25', lastContacted: 'Sep 18' },
-  { id: 2, subject: 'Get shift requirements for new roles', contact: 'Emily Davis', company: 'Midwest Industries', method: 'call', group: 'overdue', due: 'Sep 26', lastContacted: 'Sep 19' },
-  { id: 3, subject: 'Confirm start dates for new hires', contact: 'Mike Johnson', company: 'Global Foods', method: 'call', group: 'today', due: '11:00 AM', lastContacted: 'Sep 24' },
-  { id: 4, subject: 'Weekly hiring check-in', contact: 'John Smith', company: 'ABC Manufacturing', method: 'meeting', group: 'today', due: '3:30 PM', lastContacted: 'Sep 21' },
-  { id: 5, subject: 'Kickoff call to discuss hiring needs', contact: 'David Lee', company: 'Acme Construction', method: 'call', group: 'this-week', due: 'Oct 1', lastContacted: 'Sep 24' },
-  { id: 6, subject: 'Share interview schedule', contact: 'Sarah Miller', company: 'XYZ Logistics', method: 'email', group: 'this-week', due: 'Oct 2', lastContacted: 'Sep 18' },
-  { id: 7, subject: 'Send background check results', contact: 'John Smith', company: 'ABC Manufacturing', method: 'email', group: 'later', due: 'Oct 8', lastContacted: 'Sep 21' },
-]
+// follow-ups page (ATL-7)
 
 const groups: { key: FollowUpGroup; label: string }[] = [
   { key: 'overdue', label: 'Overdue' },
@@ -38,78 +29,41 @@ const methodLabels: Record<FollowUpMethod, string> = {
   meeting: 'Meeting',
 }
 
-// "2026-10-25" (from a date input) -> a Date at local midnight.
-function parseDateInput(value: string): Date {
-  const [year, month, day] = value.split('-').map(Number)
-  return new Date(year, month - 1, day)
-}
-
-// Decide which section a follow-up belongs in, based on its date.
-function getGroup(date: Date): FollowUpGroup {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-
-  const oneWeekFromToday = new Date(today)
-  oneWeekFromToday.setDate(today.getDate() + 7)
-
-  if (date < today) return 'overdue'
-  if (date.getTime() === today.getTime()) return 'today'
-  if (date < oneWeekFromToday) return 'this-week'
-  return 'later'
-}
-
-// "14:30" (from a time input) -> "2:30 PM"
-function formatTime(value: string): string {
-  const [hours, minutes] = value.split(':').map(Number)
-  const date = new Date()
-  date.setHours(hours, minutes)
-  return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-}
-
 type AddFollowUpModalProps = {
-  contacts: { name: string; company: string; lastContacted: string }[]
-  nextId: number
+  contacts: Contact[]
   onClose: () => void
-  onSave: (followUp: FollowUp) => void
+  onSaved: (followUp: FollowUp) => void
 }
 
-function AddFollowUpModal({ contacts, nextId, onClose, onSave }: AddFollowUpModalProps) {
-  const contactNames = [...new Set(contacts.map((c) => c.name))]
-  const companyNames = [...new Set(contacts.map((c) => c.company))]
+function AddFollowUpModal({ contacts, onClose, onSaved }: AddFollowUpModalProps) {
+  const [errors, setErrors] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-
     const form = new FormData(event.currentTarget)
 
-    const contactName = String(form.get('contact')).trim()
-    const date = parseDateInput(String(form.get('date')))
-    const time = String(form.get('time'))
-    const group = getGroup(date)
-
-    const dateText = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-
-    // Today's follow-ups show just the time (like "11:00 AM"); others show the date.
-    let due = dateText
-    if (time) {
-      due = group === 'today' ? formatTime(time) : `${dateText}, ${formatTime(time)}`
-    }
-
-    // If you've followed up with this person before, carry over when you last spoke.
-    const existing = contacts.find((c) => c.name === contactName)
-
-    const newFollowUp: FollowUp = {
-      id: nextId,
-      subject: String(form.get('subject')).trim(),
-      contact: contactName,
-      company: String(form.get('company')).trim(),
+    const input = {
+      subject: String(form.get('subject') ?? ''),
+      contactId: String(form.get('contact') ?? ''),
       method: form.get('method') as FollowUpMethod,
-      group: group,
-      due: due,
-      lastContacted: existing ? existing.lastContacted : 'never',
+      date: String(form.get('date') ?? ''),
+      time: String(form.get('time') ?? ''),
     }
 
-    onSave(newFollowUp)
+    const problems = validateFollowUpInput(input)
+    if (problems.length > 0) {
+      setErrors(problems)
+      return
+    }
+
+    setSaving(true)
+    try {
+      onSaved(await saveFollowUp(input))
+    } catch (err) {
+      setErrors([err instanceof Error ? err.message : 'Could not save the follow-up.'])
+      setSaving(false)
+    }
   }
 
   return (
@@ -125,33 +79,27 @@ function AddFollowUpModal({ contacts, nextId, onClose, onSave }: AddFollowUpModa
           <button className="modal-close" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="modal-body">
+            {errors.length > 0 && (
+              <ul className="form-errors" role="alert">
+                {errors.map((error) => <li key={error}>{error}</li>)}
+              </ul>
+            )}
+
             <div className="form-field">
               <label htmlFor="followup-subject">What is it about?</label>
-              <input id="followup-subject" name="subject" type="text" placeholder="e.g. Check on signed job descriptions" required autoFocus />
+              <input id="followup-subject" name="subject" type="text" maxLength={200} placeholder="e.g. Check on signed job descriptions" autoFocus />
             </div>
 
-            <div className="form-row">
-              <div className="form-field">
-                <label htmlFor="followup-contact">Person</label>
-                <input id="followup-contact" name="contact" type="text" list="followup-contact-options" required />
-                <datalist id="followup-contact-options">
-                  {contactNames.map((name) => (
-                    <option value={name} key={name} />
-                  ))}
-                </datalist>
-              </div>
-
-              <div className="form-field">
-                <label htmlFor="followup-company">Company</label>
-                <input id="followup-company" name="company" type="text" list="followup-company-options" required />
-                <datalist id="followup-company-options">
-                  {companyNames.map((name) => (
-                    <option value={name} key={name} />
-                  ))}
-                </datalist>
-              </div>
+            <div className="form-field">
+              <label htmlFor="followup-contact">Person</label>
+              <select id="followup-contact" name="contact" defaultValue="">
+                <option value="">Pick a contact</option>
+                {contacts.map((contact) => (
+                  <option value={contact.id} key={contact.id}>{contact.name} ({contact.company})</option>
+                ))}
+              </select>
             </div>
 
             <div className="form-field">
@@ -166,7 +114,7 @@ function AddFollowUpModal({ contacts, nextId, onClose, onSave }: AddFollowUpModa
             <div className="form-row">
               <div className="form-field">
                 <label htmlFor="followup-date">Date</label>
-                <input id="followup-date" name="date" type="date" required />
+                <input id="followup-date" name="date" type="date" />
               </div>
 
               <div className="form-field">
@@ -178,7 +126,7 @@ function AddFollowUpModal({ contacts, nextId, onClose, onSave }: AddFollowUpModa
 
           <div className="modal-footer">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-            <button type="submit">Add follow-up</button>
+            <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Add follow-up'}</button>
           </div>
         </form>
       </div>
@@ -187,40 +135,76 @@ function AddFollowUpModal({ contacts, nextId, onClose, onSave }: AddFollowUpModa
 }
 
 function FollowUps() {
-  const [followUps, setFollowUps] = useState<FollowUp[]>(initialFollowUps)
+  const [followUps, setFollowUps] = useState<FollowUp[]>([])
+  const [contacts, setContacts] = useState<Contact[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [tab, setTab] = useState<'upcoming' | 'completed'>('upcoming')
+  const [search, setSearch] = useState('')
   const [isModalOpen, setIsModalOpen] = useState(false)
 
-  function handleSave(newFollowUp: FollowUp) {
-    setFollowUps([...followUps, newFollowUp])
+  useEffect(() => {
+    Promise.all([fetchFollowUps(), fetchContacts()])
+      .then(([followUpList, contactList]) => {
+        setFollowUps(followUpList)
+        setContacts(contactList)
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false))
+  }, [])
+
+  async function handleDone(id: number) {
+    try {
+      const done = await completeFollowUp(id)
+      setFollowUps((current) => current.map((f) => (f.id === id ? done : f)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not mark it done.')
+    }
+  }
+
+  function handleSaved(newFollowUp: FollowUp) {
+    setFollowUps([...followUps, newFollowUp].sort((a, b) => a.due_at.localeCompare(b.due_at)))
     setIsModalOpen(false)
   }
+
+  const { upcoming, completed } = splitByDone(searchFollowUps(followUps, search))
 
   return (
     <div className="followups-page">
 
       <div className="page-header">
-        <p className="page-description">
-          People you need to get back to, sorted by when.
-        </p>
-
+        <p className="page-description">People you need to get back to, sorted by when.</p>
         <button onClick={() => setIsModalOpen(true)}>+ New Follow-up</button>
       </div>
 
       <div className="page-toolbar">
         <div className="status-tabs">
-          <button className="status-tab active">Upcoming</button>
-          <button className="status-tab">Completed</button>
+          <button className={`status-tab${tab === 'upcoming' ? ' active' : ''}`} onClick={() => setTab('upcoming')}>
+            Upcoming <span className="tab-count">{upcoming.length}</span>
+          </button>
+          <button className={`status-tab${tab === 'completed' ? ' active' : ''}`} onClick={() => setTab('completed')}>
+            Completed <span className="tab-count">{completed.length}</span>
+          </button>
         </div>
 
-        <input type="text" placeholder="Search follow-ups..." />
+        <input
+          type="text"
+          placeholder="Search follow-ups..."
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
       </div>
 
-      {groups.map((group) => {
-        const items = followUps.filter((item) => item.group === group.key)
+      {error && <div className="load-error" role="alert"><span>{error}</span></div>}
+      {loading && <p className="table-empty">Loading follow-ups…</p>}
 
-        if (items.length === 0) {
-          return null
-        }
+      {!loading && tab === 'upcoming' && upcoming.length === 0 && (
+        <p className="table-empty">Nothing coming up.</p>
+      )}
+
+      {tab === 'upcoming' && groups.map((group) => {
+        const items = upcoming.filter((item) => groupFor(item.due_at) === group.key)
+        if (items.length === 0) return null
 
         return (
           <section className={`followup-group group-${group.key}`} key={group.key}>
@@ -232,25 +216,19 @@ function FollowUps() {
             <div className="followup-list">
               {items.map((item) => (
                 <div className="followup-row" key={item.id}>
-                  <span className={`method-pill method-${item.method}`}>
-                    {methodLabels[item.method]}
-                  </span>
+                  <span className={`method-pill method-${item.method}`}>{methodLabels[item.method]}</span>
 
                   <div>
                     <div className="followup-subject">{item.subject}</div>
-                    <div className="followup-person">
-                      {item.contact}, {item.company}
-                    </div>
+                    <div className="followup-person">{item.contact}, {item.company}</div>
                   </div>
 
                   <div className="followup-timing">
-                    <div className="followup-due">{item.due}</div>
-                    <div className="followup-last">
-                      Last contact {item.lastContacted}
-                    </div>
+                    <div className="followup-due">{formatDue(item.due_at)}</div>
+                    <div className="followup-last">Last contact {formatLastContacted(item.last_contacted_on).toLowerCase()}</div>
                   </div>
 
-                  <button className="secondary-button">Mark done</button>
+                  <button className="secondary-button" onClick={() => handleDone(item.id)}>Mark done</button>
                 </div>
               ))}
             </div>
@@ -258,17 +236,27 @@ function FollowUps() {
         )
       })}
 
+      {tab === 'completed' && (
+        <div className="followup-list">
+          {completed.length === 0 && <p className="table-empty">Nothing completed yet.</p>}
+          {completed.map((item) => (
+            <div className="followup-row followup-done" key={item.id}>
+              <span className={`method-pill method-${item.method}`}>{methodLabels[item.method]}</span>
+              <div>
+                <div className="followup-subject">{item.subject}</div>
+                <div className="followup-person">{item.contact}, {item.company}</div>
+              </div>
+              <div className="followup-timing">
+                <div className="followup-due">Done {new Date(item.completed_at!).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
+              </div>
+              <span />
+            </div>
+          ))}
+        </div>
+      )}
+
       {isModalOpen && (
-        <AddFollowUpModal
-          contacts={followUps.map((item) => ({
-            name: item.contact,
-            company: item.company,
-            lastContacted: item.lastContacted,
-          }))}
-          nextId={Math.max(...followUps.map((item) => item.id)) + 1}
-          onClose={() => setIsModalOpen(false)}
-          onSave={handleSave}
-        />
+        <AddFollowUpModal contacts={contacts} onClose={() => setIsModalOpen(false)} onSaved={handleSaved} />
       )}
 
     </div>

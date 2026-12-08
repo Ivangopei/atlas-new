@@ -2026,3 +2026,7 @@ button:disabled {
   justify-content: flex-end;
   white-space: nowrap;
 }
+
+.followup-done {
+  opacity: 0.6;
+}

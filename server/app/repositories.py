@@ -5,7 +5,7 @@ themselves. That keeps the route layer about HTTP (status codes, JSON) and
 this layer about data, and it lets tests swap in a fake repository.
 """
 
-from app.schemas import ClientCreate, ContactCreate, TaskCreate, TaskStatusUpdate
+from app.schemas import ClientCreate, ContactCreate, FollowUpCreate, TaskCreate, TaskStatusUpdate
 
 # Shared SELECT so the list and a newly created client come back in the same shape.
 CLIENT_SELECT = """
@@ -212,3 +212,56 @@ def mark_contacted_today(conn, contact_id: int) -> dict | None:
         "UPDATE contacts SET last_contacted_on = CURRENT_DATE WHERE id = %s RETURNING id", (contact_id,)
     ).fetchone()
     return None if row is None else get_contact(conn, contact_id)
+
+
+FOLLOW_UP_SELECT = """
+    SELECT
+        f.id,
+        f.subject,
+        f.method,
+        f.due_at,
+        f.completed_at,
+        ct.id   AS contact_id,
+        ct.name AS contact,
+        ct.last_contacted_on,
+        c.id    AS client_id,
+        c.name  AS company
+    FROM follow_ups f
+    JOIN contacts ct ON ct.id = f.contact_id
+    JOIN clients c   ON c.id  = ct.client_id
+"""
+
+
+def list_follow_ups(conn, client_id: int | None = None) -> list[dict]:
+    if client_id is None:
+        return conn.execute(FOLLOW_UP_SELECT + " ORDER BY f.due_at").fetchall()
+    return conn.execute(FOLLOW_UP_SELECT + " WHERE c.id = %s ORDER BY f.due_at", (client_id,)).fetchall()
+
+
+def get_follow_up(conn, follow_up_id: int) -> dict | None:
+    return conn.execute(FOLLOW_UP_SELECT + " WHERE f.id = %s", (follow_up_id,)).fetchone()
+
+
+def create_follow_up(conn, follow_up: FollowUpCreate) -> dict:
+    row = conn.execute(
+        "INSERT INTO follow_ups (contact_id, subject, method, due_at) VALUES (%s, %s, %s, %s) RETURNING id",
+        (follow_up.contact_id, follow_up.subject, follow_up.method, follow_up.due_at),
+    ).fetchone()
+    return get_follow_up(conn, row["id"])
+
+
+def complete_follow_up(conn, follow_up_id: int) -> dict | None:
+    """Mark done and update when the contact was last reached."""
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE follow_ups SET completed_at = COALESCE(completed_at, now())
+            WHERE id = %s
+            RETURNING contact_id
+            """,
+            (follow_up_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE contacts SET last_contacted_on = CURRENT_DATE WHERE id = %s", (row["contact_id"],))
+    return get_follow_up(conn, follow_up_id)

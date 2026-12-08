@@ -1,36 +1,28 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
 
+from app import repositories
 from app.db import get_connection
+from app.schemas import FollowUpCreate
 
 router = APIRouter(prefix="/api/followups", tags=["followups"])
 
 
 @router.get("")
-def list_follow_ups():
-    query = """
-        SELECT
-            f.id,
-            f.subject,
-            f.method,
-            f.due_at,
-            f.completed_at,
-            ct.name AS contact,
-            ct.last_contacted_on,
-            c.name  AS company,
-            CASE
-                WHEN f.completed_at IS NOT NULL         THEN 'completed'
-                WHEN f.due_at::date < CURRENT_DATE      THEN 'overdue'
-                WHEN f.due_at::date = CURRENT_DATE      THEN 'today'
-                WHEN f.due_at::date < CURRENT_DATE + 7  THEN 'this-week'
-                ELSE 'later'
-            END AS "group"
-        FROM follow_ups f
-        JOIN contacts ct ON ct.id = f.contact_id
-        JOIN clients c   ON c.id  = ct.client_id
-        ORDER BY f.due_at
-    """
-
+def list_follow_ups(client_id: int | None = None):
     with get_connection() as conn:
-        follow_ups = conn.execute(query).fetchall()
+        return repositories.list_follow_ups(conn, client_id)
 
-    return follow_ups
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_follow_up(follow_up: FollowUpCreate):
+    with get_connection() as conn:
+        return repositories.create_follow_up(conn, follow_up)
+
+
+@router.post("/{follow_up_id}/complete")
+def complete_follow_up(follow_up_id: int):
+    with get_connection() as conn:
+        follow_up = repositories.complete_follow_up(conn, follow_up_id)
+    if follow_up is None:
+        raise HTTPException(status_code=404, detail="Follow-up not found.")
+    return follow_up
