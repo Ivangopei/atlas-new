@@ -59,7 +59,12 @@ def client(monkeypatch):
 def test_health_returns_ok(client):
     response = client.get("/api/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "commit": "local"}
+
+
+def test_health_reports_the_deployed_commit(client, monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abc123")
+    assert client.get("/api/health").json()["commit"] == "abc123"
 
 
 def test_health_db_ok_when_database_answers(client, monkeypatch):
