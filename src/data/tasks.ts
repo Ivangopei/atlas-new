@@ -1,3 +1,4 @@
+// fake tasks, only used by the projects pages until projects are on the api
 export type TaskStatus = 'todo' | 'in-progress' | 'waiting' | 'done'
 export type TaskPriority = 'high' | 'medium' | 'low'
 

@@ -1,38 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import type { Task } from '../data/tasks'
 import {
   MAX_TITLE_LENGTH,
-  createTask,
   filterTasks,
+  formatDue,
+  fromApiRow,
   isOverdue,
-  nextTaskId,
   parseDateInput,
+  toCreateBody,
   validateTaskInput,
 } from './taskService'
-import type { NewTaskInput } from './taskService'
+import type { NewTaskInput, Task, TaskRow } from './taskService'
 
-// A fixed "today" so the overdue tests give the same answer on any day they run.
+// fixed "today" so the overdue tests give the same answer on any day
 const TODAY = new Date(2026, 10, 15) // Nov 15, 2026 (months start at 0)
 
-// A valid input that each test changes one field of.
 function validInput(overrides: Partial<NewTaskInput> = {}): NewTaskInput {
   return {
     title: 'Collect signed job offers',
-    client: 'ABC Manufacturing',
-    project: 'ABC Manufacturing Hiring',
+    clientId: '1',
     status: 'todo',
     priority: 'medium',
     due: '2026-11-20',
-    waitingOn: '',
+    waitingOnContactId: '',
     ...overrides,
   }
 }
 
+function task(overrides: Partial<Task>): Task {
+  return {
+    id: 1, title: '', clientId: 1, client: '', status: 'todo', priority: 'low',
+    dueDate: null, due: 'No due date', overdue: false, waitingOnContactId: null, ...overrides,
+  }
+}
+
 const sampleTasks: Task[] = [
-  { id: 1, title: 'Call John Smith', client: 'ABC Manufacturing', project: 'ABC Hiring', status: 'todo', priority: 'high', due: 'Today' },
-  { id: 2, title: 'Get signed job descriptions', client: 'XYZ Logistics', status: 'waiting', priority: 'high', due: 'Sep 25', waitingOn: 'Sarah Miller' },
-  { id: 7, title: 'Prepare onboarding packet', client: 'Global Foods', status: 'in-progress', priority: 'low', due: 'Oct 5' },
-  { id: 4, title: 'Send welcome email', client: 'Acme Construction', status: 'done', priority: 'low', due: 'Sep 24' },
+  task({ id: 1, title: 'Call John Smith', client: 'ABC Manufacturing', project: 'ABC Hiring', status: 'todo', priority: 'high' }),
+  task({ id: 2, title: 'Get signed job descriptions', client: 'XYZ Logistics', status: 'waiting', priority: 'high', waitingOn: 'Sarah Miller' }),
+  task({ id: 7, title: 'Prepare onboarding packet', client: 'Global Foods', status: 'in-progress' }),
+  task({ id: 4, title: 'Send welcome email', client: 'Acme Construction', status: 'done' }),
 ]
 
 describe('parseDateInput', () => {
@@ -86,7 +91,7 @@ describe('validateTaskInput', () => {
   })
 
   it('rejects a missing client', () => {
-    expect(validateTaskInput(validInput({ client: '' }))).toContain('Client is required.')
+    expect(validateTaskInput(validInput({ clientId: '' }))).toContain('Client is required.')
   })
 
   it('rejects an invalid due date', () => {
@@ -98,59 +103,12 @@ describe('validateTaskInput', () => {
   })
 
   it('requires a "waiting on" name for waiting tasks', () => {
-    const errors = validateTaskInput(validInput({ status: 'waiting', waitingOn: ' ' }))
+    const errors = validateTaskInput(validInput({ status: 'waiting', waitingOnContactId: '' }))
     expect(errors).toContain('A waiting task needs to say who it is waiting on.')
   })
 
   it('reports every problem at once, not just the first', () => {
-    expect(validateTaskInput(validInput({ title: '', client: '' }))).toHaveLength(2)
-  })
-})
-
-describe('nextTaskId', () => {
-  it('returns one more than the highest id, even if ids are out of order', () => {
-    expect(nextTaskId(sampleTasks)).toBe(8)
-  })
-
-  it('starts at 1 when there are no tasks', () => {
-    expect(nextTaskId([])).toBe(1)
-  })
-})
-
-describe('createTask', () => {
-  it('builds a trimmed task with the next id and a formatted due date', () => {
-    const result = createTask(validInput({ title: '  Collect offers  ' }), sampleTasks, TODAY)
-
-    expect(result.ok).toBe(true)
-    if (!result.ok) return
-    expect(result.task).toMatchObject({
-      id: 8,
-      title: 'Collect offers',
-      client: 'ABC Manufacturing',
-      status: 'todo',
-      due: 'Nov 20',
-      overdue: false,
-    })
-  })
-
-  it('marks a past due date as overdue', () => {
-    const result = createTask(validInput({ due: '2026-11-01' }), sampleTasks, TODAY)
-    expect(result.ok && result.task.overdue).toBe(true)
-  })
-
-  it('uses "No due date" when no date is given', () => {
-    const result = createTask(validInput({ due: '' }), sampleTasks, TODAY)
-    expect(result.ok && result.task.due).toBe('No due date')
-  })
-
-  it('drops the "waiting on" name unless the task is waiting', () => {
-    const result = createTask(validInput({ status: 'todo', waitingOn: 'Sarah Miller' }), sampleTasks, TODAY)
-    expect(result.ok && result.task.waitingOn).toBeUndefined()
-  })
-
-  it('returns errors instead of a task when the input is invalid', () => {
-    const result = createTask(validInput({ title: '' }), sampleTasks, TODAY)
-    expect(result).toEqual({ ok: false, errors: ['Task title is required.'] })
+    expect(validateTaskInput(validInput({ title: '', clientId: '' }))).toHaveLength(2)
   })
 })
 
@@ -171,5 +129,44 @@ describe('filterTasks', () => {
 
   it('combines the status tab and the search', () => {
     expect(filterTasks(sampleTasks, 'done', 'John')).toEqual([])
+  })
+})
+
+describe('toCreateBody', () => {
+  it('trims the title and turns ids into numbers', () => {
+    expect(toCreateBody(validInput({ title: '  Collect offers  ' }))).toEqual({
+      client_id: 1,
+      title: 'Collect offers',
+      status: 'todo',
+      priority: 'medium',
+      due_date: '2026-11-20',
+      waiting_on_contact_id: null,
+    })
+  })
+
+  it('sends null when there is no due date', () => {
+    expect(toCreateBody(validInput({ due: '' })).due_date).toBeNull()
+  })
+
+  it('only keeps the waiting contact for waiting tasks', () => {
+    expect(toCreateBody(validInput({ status: 'waiting', waitingOnContactId: '4' })).waiting_on_contact_id).toBe(4)
+    expect(toCreateBody(validInput({ status: 'todo', waitingOnContactId: '4' })).waiting_on_contact_id).toBeNull()
+  })
+})
+
+describe('fromApiRow and formatDue', () => {
+  const row: TaskRow = {
+    id: 3, title: 'Call John', status: 'todo', priority: 'high', due_date: '2026-11-20',
+    client_id: 1, client: 'ABC Manufacturing', project_id: null, project: null,
+    waiting_on_contact_id: null, waiting_on: null, overdue: true,
+  }
+
+  it('maps the api row to the ui shape', () => {
+    expect(fromApiRow(row)).toMatchObject({ id: 3, clientId: 1, due: 'Nov 20', overdue: true, project: undefined })
+  })
+
+  it('shows "No due date" when there is none', () => {
+    expect(formatDue(null)).toBe('No due date')
+    expect(fromApiRow({ ...row, due_date: null, overdue: null }).overdue).toBe(false)
   })
 })

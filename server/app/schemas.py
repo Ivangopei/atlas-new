@@ -5,6 +5,7 @@ If a rule fails, FastAPI answers 422 with a message saying which field is wrong,
 so bad data never reaches the database.
 """
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -12,6 +13,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 Program = Literal["h2a", "h2b", "eb3"]
 ClientType = Literal["business", "individual"]
 ClientStatus = Literal["active", "waiting", "onboarding"]
+TaskStatus = Literal["todo", "in-progress", "waiting", "done"]
+TaskPriority = Literal["high", "medium", "low"]
 
 
 def _clean(value: str | None) -> str | None:
@@ -68,4 +71,46 @@ class ClientCreate(BaseModel):
         # ATL-2: industry only applies to businesses, so it is dropped for individuals.
         if self.type == "individual":
             self.industry = None
+        return self
+
+
+class TaskCreate(BaseModel):
+    """ATL-5: a task for a client with a priority, due date and status."""
+
+    client_id: int
+    project_id: int | None = None
+    title: str = Field(max_length=200)
+    status: TaskStatus = "todo"
+    priority: TaskPriority = "medium"
+    due_date: date | None = None
+    waiting_on_contact_id: int | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Task title is required.")
+        return value
+
+    @model_validator(mode="after")
+    def waiting_needs_contact(self) -> "TaskCreate":
+        # same rule as the waiting_needs_contact check in schema.sql
+        if self.status == "waiting" and self.waiting_on_contact_id is None:
+            raise ValueError("A waiting task needs to say who it is waiting on.")
+        if self.status != "waiting":
+            self.waiting_on_contact_id = None
+        return self
+
+
+class TaskStatusUpdate(BaseModel):
+    status: TaskStatus
+    waiting_on_contact_id: int | None = None
+
+    @model_validator(mode="after")
+    def waiting_needs_contact(self) -> "TaskStatusUpdate":
+        if self.status == "waiting" and self.waiting_on_contact_id is None:
+            raise ValueError("A waiting task needs to say who it is waiting on.")
+        if self.status != "waiting":
+            self.waiting_on_contact_id = None
         return self
