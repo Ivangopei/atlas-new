@@ -17,6 +17,8 @@ Design patterns used:
 
 import logging
 import os
+import time
+import uuid
 from contextlib import asynccontextmanager
 
 import psycopg
@@ -29,7 +31,7 @@ from app.init_db import init_db
 from app.routes import auth, clients, contacts, documents, followups, projects, tasks
 from app.security import get_current_user
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("atlas")
 
 
@@ -58,6 +60,25 @@ if allowed_origins:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+# basic monitoring: one log line per request (method, path, status, time) with an id.
+# Render keeps these logs, and the id is sent back so an error a user sees can be found in them
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception("request_id=%s %s %s crashed", request_id, request.method, request.url.path)
+        response = JSONResponse(status_code=500, content={"detail": "Something went wrong on the server.",
+                                                          "request_id": request_id})
+    ms = (time.perf_counter() - start) * 1000
+    log = logger.warning if response.status_code >= 500 else logger.info
+    log("request_id=%s %s %s %s %.0fms", request_id, request.method, request.url.path, response.status_code, ms)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
 
 # Public routes: sign-in and health checks.
 app.include_router(auth.router)
