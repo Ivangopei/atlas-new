@@ -116,7 +116,8 @@ def database_not_configured(request: Request, exc: DatabaseNotConfiguredError):
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    # RENDER_GIT_COMMIT is set by Render, the deploy job uses it to know the new version is live
+    return {"status": "ok", "commit": os.getenv("RENDER_GIT_COMMIT", "local")}
 
 
 @app.get("/api/health/db")

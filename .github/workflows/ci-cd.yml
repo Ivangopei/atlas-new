@@ -1,0 +1,103 @@
+# CI: lint, both test suites and the build on every pull request and push to main.
+# CD: on main, only after everything passes, deploy the API (Render) and the
+# frontend (Vercel), then check the live site actually works.
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    # real postgres so the integration tests in server/tests/integration run too
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: atlas
+          POSTGRES_PASSWORD: atlas
+          POSTGRES_DB: atlas_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://atlas:atlas@localhost:5432/atlas_test
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest
+
+  deploy:
+    needs: [frontend, backend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # only one deploy at a time, a newer push waits for the older one
+    concurrency: production
+    env:
+      API_URL: https://atlas-api-4303.onrender.com
+      APP_URL: https://atlas-pearl-five-58.vercel.app
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+    steps:
+      - name: Deploy API to Render
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::warning::RENDER_DEPLOY_HOOK_URL secret not set, relying on Render auto-deploy"
+          else
+            curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+          fi
+
+      - name: Deploy frontend to Vercel
+        run: |
+          if [ -z "$VERCEL_DEPLOY_HOOK_URL" ]; then
+            echo "::warning::VERCEL_DEPLOY_HOOK_URL secret not set, relying on Vercel auto-deploy"
+          else
+            curl -fsS -X POST "$VERCEL_DEPLOY_HOOK_URL" > /dev/null
+          fi
+
+      # /api/health returns the commit Render is running, wait until it's this one
+      - name: Wait for the API to run this commit
+        run: |
+          for i in $(seq 1 60); do
+            commit=$(curl -s --max-time 60 "$API_URL/api/health" | python3 -c "import sys, json; print(json.load(sys.stdin).get('commit', ''))" 2>/dev/null || true)
+            echo "live: ${commit:-unknown}  want: $GITHUB_SHA"
+            if [ "$commit" = "$GITHUB_SHA" ]; then exit 0; fi
+            sleep 15
+          done
+          echo "::error::API did not pick up $GITHUB_SHA within 15 minutes"
+          exit 1
+
+      - name: Smoke test the live site
+        run: |
+          curl -fsS --max-time 60 "$API_URL/api/health/db"
+          curl -fsS --max-time 60 -o /dev/null "$APP_URL/"
+          curl -fsS --max-time 60 -o /dev/null "$APP_URL/clients"
+          # the Vercel -> Render forwarding works and protected routes still need a login
+          code=$(curl -s --max-time 60 -o /dev/null -w "%{http_code}" "$APP_URL/api/clients")
+          test "$code" = "401" || { echo "::error::expected 401 from /api/clients, got $code"; exit 1; }
+          echo "live site ok"
