@@ -76,6 +76,17 @@ def database_unavailable(request: Request, exc: psycopg.OperationalError):
     return JSONResponse(status_code=503, content={"detail": "Database is unavailable. Try again later."})
 
 
+# e.g. a task pointing at a client id that doesn't exist
+@app.exception_handler(psycopg.errors.ForeignKeyViolation)
+def missing_reference(request: Request, exc: psycopg.errors.ForeignKeyViolation):
+    return JSONResponse(status_code=400, content={"detail": "A linked record (client, contact or project) does not exist."})
+
+
+@app.exception_handler(psycopg.errors.CheckViolation)
+def check_failed(request: Request, exc: psycopg.errors.CheckViolation):
+    return JSONResponse(status_code=400, content={"detail": "That value isn't allowed."})
+
+
 @app.exception_handler(DatabaseNotConfiguredError)
 def database_not_configured(request: Request, exc: DatabaseNotConfiguredError):
     logger.error("Database not configured: %s", exc)

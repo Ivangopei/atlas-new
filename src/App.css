@@ -1992,3 +1992,19 @@ button:disabled {
   color: #b42318;
   font-size: 14px;
 }
+
+/* status dropdown on the tasks table */
+.status-select {
+  border: none;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.waiting-pick {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+}

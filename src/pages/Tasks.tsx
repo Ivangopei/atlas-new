@@ -1,9 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { initialTasks } from '../data/tasks'
-import type { Task, TaskStatus, TaskPriority } from '../data/tasks'
-import { createTask, filterTasks } from '../services/taskService'
-import type { TaskFilter } from '../services/taskService'
+import { fetchClients } from '../services/clientService'
+import type { Client } from '../services/clientService'
+import { fetchContacts } from '../services/contactService'
+import type { Contact } from '../services/contactService'
+import { filterTasks, fetchTasks, moveTask, saveTask, TASK_STATUSES, validateTaskInput } from '../services/taskService'
+import type { Task, TaskFilter, TaskPriority, TaskStatus } from '../services/taskService'
+
+// tasks page (ATL-5). rules are in services/taskService.ts
 
 const statusLabels: Record<TaskStatus, string> = {
   todo: 'To do',
@@ -18,7 +22,6 @@ const priorityLabels: Record<TaskPriority, string> = {
   low: 'Low',
 }
 
-// The status tabs above the table. 'all' shows every task.
 const filterTabs: { value: TaskFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'todo', label: 'To do' },
@@ -28,42 +31,47 @@ const filterTabs: { value: TaskFilter; label: string }[] = [
 ]
 
 type AddTaskModalProps = {
-  clientNames: string[]
-  projectNames: string[]
-  existingTasks: Task[]
+  clients: Client[]
+  contacts: Contact[]
+  defaultClientId?: number
   onClose: () => void
-  onSave: (task: Task) => void
+  onSaved: (task: Task) => void
 }
 
-// just the form + errors here, task rules are in services/taskService.ts
-function AddTaskModal({ clientNames, projectNames, existingTasks, onClose, onSave }: AddTaskModalProps) {
+export function AddTaskModal({ clients, contacts, defaultClientId, onClose, onSaved }: AddTaskModalProps) {
   const [status, setStatus] = useState<TaskStatus>('todo')
+  const [clientId, setClientId] = useState(defaultClientId ? String(defaultClientId) : '')
   const [errors, setErrors] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  const clientContacts = contacts.filter((contact) => String(contact.client_id) === clientId)
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-
     const form = new FormData(event.currentTarget)
 
-    const result = createTask(
-      {
-        title: String(form.get('title') ?? ''),
-        client: String(form.get('client') ?? ''),
-        project: String(form.get('project') ?? ''),
-        status: status,
-        priority: form.get('priority') as TaskPriority,
-        due: String(form.get('due') ?? ''),
-        waitingOn: String(form.get('waitingOn') ?? ''),
-      },
-      existingTasks,
-    )
+    const input = {
+      title: String(form.get('title') ?? ''),
+      clientId,
+      status,
+      priority: form.get('priority') as TaskPriority,
+      due: String(form.get('due') ?? ''),
+      waitingOnContactId: String(form.get('waitingOn') ?? ''),
+    }
 
-    if (!result.ok) {
-      setErrors(result.errors)
+    const problems = validateTaskInput(input)
+    if (problems.length > 0) {
+      setErrors(problems)
       return
     }
 
-    onSave(result.task)
+    setSaving(true)
+    try {
+      onSaved(await saveTask(input))
+    } catch (err) {
+      setErrors([err instanceof Error ? err.message : 'Could not save the task.'])
+      setSaving(false)
+    }
   }
 
   return (
@@ -79,7 +87,7 @@ function AddTaskModal({ clientNames, projectNames, existingTasks, onClose, onSav
           <button className="modal-close" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="modal-body">
             {errors.length > 0 && (
               <ul className="form-errors" role="alert">
@@ -91,27 +99,17 @@ function AddTaskModal({ clientNames, projectNames, existingTasks, onClose, onSav
 
             <div className="form-field">
               <label htmlFor="task-title">Task</label>
-              <input id="task-title" name="title" type="text" placeholder="e.g. Collect signed job offers" required autoFocus />
+              <input id="task-title" name="title" type="text" maxLength={200} placeholder="e.g. Collect signed job offers" autoFocus />
             </div>
 
             <div className="form-field">
               <label htmlFor="task-client">Client</label>
-              <input id="task-client" name="client" type="text" list="task-client-options" placeholder="Start typing or pick a client" required />
-              <datalist id="task-client-options">
-                {clientNames.map((name) => (
-                  <option value={name} key={name} />
+              <select id="task-client" value={clientId} onChange={(event) => setClientId(event.target.value)}>
+                <option value="">Pick a client</option>
+                {clients.map((client) => (
+                  <option value={client.id} key={client.id}>{client.name}</option>
                 ))}
-              </datalist>
-            </div>
-
-            <div className="form-field">
-              <label htmlFor="task-project">Project (optional)</label>
-              <input id="task-project" name="project" type="text" list="task-project-options" />
-              <datalist id="task-project-options">
-                {projectNames.map((name) => (
-                  <option value={name} key={name} />
-                ))}
-              </datalist>
+              </select>
             </div>
 
             <div className="form-row">
@@ -132,11 +130,7 @@ function AddTaskModal({ clientNames, projectNames, existingTasks, onClose, onSav
 
             <div className="form-field">
               <label htmlFor="task-status">Status</label>
-              <select
-                id="task-status"
-                value={status}
-                onChange={(event) => setStatus(event.target.value as TaskStatus)}
-              >
+              <select id="task-status" value={status} onChange={(event) => setStatus(event.target.value as TaskStatus)}>
                 <option value="todo">To do</option>
                 <option value="in-progress">In progress</option>
                 <option value="waiting">Waiting on someone</option>
@@ -147,20 +141,19 @@ function AddTaskModal({ clientNames, projectNames, existingTasks, onClose, onSav
             {status === 'waiting' && (
               <div className="form-field">
                 <label htmlFor="task-waiting-on">Waiting on</label>
-                <input
-                  id="task-waiting-on"
-                  name="waitingOn"
-                  type="text"
-                  placeholder="Who needs to do something? e.g. Sarah Miller"
-                  required
-                />
+                <select id="task-waiting-on" name="waitingOn" defaultValue="">
+                  <option value="">{clientId ? 'Pick a contact' : 'Pick a client first'}</option>
+                  {clientContacts.map((contact) => (
+                    <option value={contact.id} key={contact.id}>{contact.name}</option>
+                  ))}
+                </select>
               </div>
             )}
           </div>
 
           <div className="modal-footer">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-            <button type="submit">Add task</button>
+            <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Add task'}</button>
           </div>
         </form>
       </div>
@@ -169,17 +162,49 @@ function AddTaskModal({ clientNames, projectNames, existingTasks, onClose, onSav
 }
 
 function Tasks() {
-  const [tasks, setTasks] = useState<Task[]>(initialTasks)
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [clients, setClients] = useState<Client[]>([])
+  const [contacts, setContacts] = useState<Contact[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [statusFilter, setStatusFilter] = useState<TaskFilter>('all')
   const [search, setSearch] = useState('')
+  // task that was just switched to "waiting" and needs a contact picked
+  const [pickingWaiting, setPickingWaiting] = useState<Task | null>(null)
+
+  useEffect(() => {
+    Promise.all([fetchTasks(), fetchClients(), fetchContacts()])
+      .then(([taskList, clientList, contactList]) => {
+        setTasks(taskList)
+        setClients(clientList)
+        setContacts(contactList)
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false))
+  }, [])
 
   const visibleTasks = filterTasks(tasks, statusFilter, search)
 
-  const clientNames = [...new Set(tasks.map((task) => task.client))]
-  const projectNames = [...new Set(tasks.flatMap((task) => (task.project ? [task.project] : [])))]
+  function replaceTask(updated: Task) {
+    setTasks((current) => current.map((task) => (task.id === updated.id ? updated : task)))
+  }
 
-  function handleSave(newTask: Task) {
+  async function handleMove(task: Task, status: TaskStatus, waitingOnContactId: number | null = null) {
+    if (status === 'waiting' && waitingOnContactId === null) {
+      setPickingWaiting(task)
+      return
+    }
+    try {
+      replaceTask(await moveTask(task.id, status, waitingOnContactId))
+      setPickingWaiting(null)
+      setError(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update the task.')
+    }
+  }
+
+  function handleSaved(newTask: Task) {
     setTasks([...tasks, newTask])
     setIsModalOpen(false)
   }
@@ -216,6 +241,8 @@ function Tasks() {
         />
       </div>
 
+      {error && <div className="load-error" role="alert"><span>{error}</span></div>}
+
       <div className="table-card">
         <table className="data-table">
           <thead>
@@ -228,32 +255,48 @@ function Tasks() {
           </thead>
 
           <tbody>
-            {visibleTasks.length === 0 && (
-              <tr>
-                <td colSpan={4} className="table-empty">No tasks match these filters.</td>
-              </tr>
+            {loading && (
+              <tr><td colSpan={4} className="table-empty">Loading tasks…</td></tr>
+            )}
+
+            {!loading && visibleTasks.length === 0 && (
+              <tr><td colSpan={4} className="table-empty">No tasks match these filters.</td></tr>
             )}
 
             {visibleTasks.map((task) => (
-              <tr
-                key={task.id}
-                className={task.status === 'done' ? 'task-done' : ''}
-              >
+              <tr key={task.id} className={task.status === 'done' ? 'task-done' : ''}>
                 <td>
                   <div className="task-title">{task.title}</div>
-                  <div className="task-meta">
-                    {task.project ?? task.client}
-                  </div>
+                  <div className="task-meta">{task.project ?? task.client}</div>
                 </td>
 
                 <td>
-                  <span className={`status-badge status-${task.status}`}>
-                    {statusLabels[task.status]}
-                  </span>
+                  <select
+                    className={`status-select status-${task.status}`}
+                    value={task.status}
+                    aria-label={`Status of ${task.title}`}
+                    onChange={(event) => handleMove(task, event.target.value as TaskStatus)}
+                  >
+                    {TASK_STATUSES.map((status) => (
+                      <option value={status} key={status}>{statusLabels[status]}</option>
+                    ))}
+                  </select>
 
-                  {task.waitingOn && (
-                    <div className="waiting-on">{task.waitingOn}</div>
+                  {pickingWaiting?.id === task.id && (
+                    <select
+                      className="waiting-pick"
+                      defaultValue=""
+                      aria-label="Waiting on who"
+                      onChange={(event) => handleMove(task, 'waiting', Number(event.target.value))}
+                    >
+                      <option value="" disabled>Waiting on who?</option>
+                      {contacts.filter((c) => c.client_id === task.clientId).map((contact) => (
+                        <option value={contact.id} key={contact.id}>{contact.name}</option>
+                      ))}
+                    </select>
                   )}
+
+                  {task.waitingOn && <div className="waiting-on">{task.waitingOn}</div>}
                 </td>
 
                 <td>
@@ -273,11 +316,10 @@ function Tasks() {
 
       {isModalOpen && (
         <AddTaskModal
-          clientNames={clientNames}
-          projectNames={projectNames}
-          existingTasks={tasks}
+          clients={clients}
+          contacts={contacts}
           onClose={() => setIsModalOpen(false)}
-          onSave={handleSave}
+          onSaved={handleSaved}
         />
       )}
 
