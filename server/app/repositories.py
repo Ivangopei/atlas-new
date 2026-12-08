@@ -5,7 +5,7 @@ themselves. That keeps the route layer about HTTP (status codes, JSON) and
 this layer about data, and it lets tests swap in a fake repository.
 """
 
-from app.schemas import ClientCreate, TaskCreate, TaskStatusUpdate
+from app.schemas import ClientCreate, ContactCreate, TaskCreate, TaskStatusUpdate
 
 # Shared SELECT so the list and a newly created client come back in the same shape.
 CLIENT_SELECT = """
@@ -141,3 +141,74 @@ def update_task_status(conn, task_id: int, update: TaskStatusUpdate) -> dict | N
     if row is None:
         return None
     return get_task(conn, task_id)
+
+
+CONTACT_SELECT = """
+    SELECT
+        ct.id,
+        ct.name,
+        ct.role,
+        ct.email,
+        ct.phone,
+        ct.is_primary,
+        ct.last_contacted_on,
+        c.id   AS client_id,
+        c.name AS company
+    FROM contacts ct
+    JOIN clients c ON c.id = ct.client_id
+"""
+
+
+def list_contacts(conn, client_id: int | None = None) -> list[dict]:
+    order = " ORDER BY c.name, ct.is_primary DESC, ct.name"
+    if client_id is None:
+        return conn.execute(CONTACT_SELECT + order).fetchall()
+    return conn.execute(CONTACT_SELECT + " WHERE ct.client_id = %s" + order, (client_id,)).fetchall()
+
+
+def get_contact(conn, contact_id: int) -> dict | None:
+    return conn.execute(CONTACT_SELECT + " WHERE ct.id = %s", (contact_id,)).fetchone()
+
+
+def _unmark_primary(conn, client_id: int) -> None:
+    conn.execute("UPDATE contacts SET is_primary = false WHERE client_id = %s AND is_primary", (client_id,))
+
+
+def create_contact(conn, contact: ContactCreate) -> dict:
+    with conn.transaction():
+        has_contacts = conn.execute(
+            "SELECT 1 FROM contacts WHERE client_id = %s LIMIT 1", (contact.client_id,)
+        ).fetchone()
+        # first contact for a client is always the primary one
+        make_primary = contact.is_primary or has_contacts is None
+        if make_primary:
+            _unmark_primary(conn, contact.client_id)
+
+        row = conn.execute(
+            """
+            INSERT INTO contacts (client_id, name, role, email, phone, is_primary)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (contact.client_id, contact.name, contact.role, contact.email, contact.phone, make_primary),
+        ).fetchone()
+    return get_contact(conn, row["id"])
+
+
+def make_primary_contact(conn, contact_id: int) -> dict | None:
+    """Unmark the client's old primary and mark this one, in one transaction (ATL-6)."""
+    with conn.transaction():
+        row = conn.execute("SELECT client_id FROM contacts WHERE id = %s", (contact_id,)).fetchone()
+        if row is None:
+            return None
+        # the old one has to go first because of the one_primary_contact_per_client index
+        _unmark_primary(conn, row["client_id"])
+        conn.execute("UPDATE contacts SET is_primary = true WHERE id = %s", (contact_id,))
+    return get_contact(conn, contact_id)
+
+
+def mark_contacted_today(conn, contact_id: int) -> dict | None:
+    row = conn.execute(
+        "UPDATE contacts SET last_contacted_on = CURRENT_DATE WHERE id = %s RETURNING id", (contact_id,)
+    ).fetchone()
+    return None if row is None else get_contact(conn, contact_id)
