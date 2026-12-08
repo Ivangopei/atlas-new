@@ -114,3 +114,34 @@ class TaskStatusUpdate(BaseModel):
         if self.status != "waiting":
             self.waiting_on_contact_id = None
         return self
+
+
+class ContactCreate(BaseModel):
+    """ATL-6: a person at a client. One contact per client is the primary one."""
+
+    client_id: int
+    name: str = Field(max_length=200)
+    role: str | None = Field(default=None, max_length=200)
+    email: str | None = Field(default=None, max_length=254)
+    phone: str | None = Field(default=None, max_length=50)
+    is_primary: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def name_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Name is required.")
+        return value
+
+    @field_validator("role", "email", "phone")
+    @classmethod
+    def trim_optional(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+    @field_validator("email")
+    @classmethod
+    def email_looks_valid(cls, value: str | None) -> str | None:
+        if value and ("@" not in value or "." not in value.split("@")[-1]):
+            raise ValueError("Email doesn't look valid.")
+        return value

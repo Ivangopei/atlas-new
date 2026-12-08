@@ -1,45 +1,58 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { fetchClients } from '../services/clientService'
+import type { Client } from '../services/clientService'
+import {
+  applyPrimary,
+  fetchContacts,
+  filterContacts,
+  formatLastContacted,
+  makePrimary,
+  markContacted,
+  saveContact,
+  validateContactInput,
+} from '../services/contactService'
+import type { Contact } from '../services/contactService'
 
-type Contact = {
-  id: number
-  name: string
-  company: string
-  role: string
-  email: string
-  phone: string
-}
-
-const initialContacts: Contact[] = [
-  { id: 1, name: 'John Smith', company: 'ABC Manufacturing', role: 'HR Manager', email: 'john@abcmanufacturing.com', phone: '(555) 123-4567' },
-  { id: 2, name: 'Sarah Miller', company: 'XYZ Logistics', role: 'Recruiter', email: 'sarah@xyzlogistics.com', phone: '(555) 234-5678' },
-  { id: 3, name: 'Mike Johnson', company: 'Global Foods', role: 'Owner', email: 'mike@globalfoods.com', phone: '(555) 345-6789' },
-  { id: 4, name: 'Emily Davis', company: 'Midwest Industries', role: 'Operations Manager', email: 'emily@midwestindustries.com', phone: '(555) 456-7890' },
-]
+// contacts page (ATL-6)
 
 type AddContactModalProps = {
-  companies: string[]
-  nextId: number
+  clients: Client[]
+  defaultClientId?: number
   onClose: () => void
-  onSave: (contact: Contact) => void
+  onSaved: (contact: Contact) => void
 }
 
-function AddContactModal({ companies, nextId, onClose, onSave }: AddContactModalProps) {
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+export function AddContactModal({ clients, defaultClientId, onClose, onSaved }: AddContactModalProps) {
+  const [errors, setErrors] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
 
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
     const form = new FormData(event.currentTarget)
 
-    const newContact: Contact = {
-      id: nextId,
-      name: String(form.get('name')).trim(),
-      company: String(form.get('company')).trim(),
-      role: String(form.get('role')).trim(),
-      email: String(form.get('email')).trim(),
-      phone: String(form.get('phone')).trim(),
+    const input = {
+      clientId: String(form.get('client') ?? ''),
+      name: String(form.get('name') ?? ''),
+      role: String(form.get('role') ?? ''),
+      email: String(form.get('email') ?? ''),
+      phone: String(form.get('phone') ?? ''),
+      isPrimary: form.get('primary') === 'on',
     }
 
-    onSave(newContact)
+    const problems = validateContactInput(input)
+    if (problems.length > 0) {
+      setErrors(problems)
+      return
+    }
+
+    setSaving(true)
+    try {
+      onSaved(await saveContact(input))
+    } catch (err) {
+      setErrors([err instanceof Error ? err.message : 'Could not save the contact.'])
+      setSaving(false)
+    }
   }
 
   return (
@@ -55,28 +68,27 @@ function AddContactModal({ companies, nextId, onClose, onSave }: AddContactModal
           <button className="modal-close" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="modal-body">
+            {errors.length > 0 && (
+              <ul className="form-errors" role="alert">
+                {errors.map((error) => <li key={error}>{error}</li>)}
+              </ul>
+            )}
+
             <div className="form-field">
               <label htmlFor="contact-name">Full name</label>
-              <input id="contact-name" name="name" type="text" required autoFocus />
+              <input id="contact-name" name="name" type="text" maxLength={200} autoFocus />
             </div>
 
             <div className="form-field">
               <label htmlFor="contact-company">Company</label>
-              <input
-                id="contact-company"
-                name="company"
-                type="text"
-                list="company-options"
-                placeholder="Start typing or pick a company"
-                required
-              />
-              <datalist id="company-options">
-                {companies.map((company) => (
-                  <option value={company} key={company} />
+              <select id="contact-company" name="client" defaultValue={defaultClientId ?? ''}>
+                <option value="">Pick a client</option>
+                {clients.map((client) => (
+                  <option value={client.id} key={client.id}>{client.name}</option>
                 ))}
-              </datalist>
+              </select>
             </div>
 
             <div className="form-field">
@@ -93,11 +105,16 @@ function AddContactModal({ companies, nextId, onClose, onSave }: AddContactModal
               <label htmlFor="contact-phone">Phone</label>
               <input id="contact-phone" name="phone" type="tel" placeholder="(555) 123-4567" />
             </div>
+
+            <label className="checkbox-option">
+              <input type="checkbox" name="primary" />
+              Primary contact for this client
+            </label>
           </div>
 
           <div className="modal-footer">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-            <button type="submit">Add contact</button>
+            <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Add contact'}</button>
           </div>
         </form>
       </div>
@@ -106,28 +123,46 @@ function AddContactModal({ companies, nextId, onClose, onSave }: AddContactModal
 }
 
 function Contacts() {
-  const [contacts, setContacts] = useState<Contact[]>(initialContacts)
+  const [contacts, setContacts] = useState<Contact[]>([])
+  const [clients, setClients] = useState<Client[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
+  const [clientFilter, setClientFilter] = useState<number | 'all'>('all')
+  const [search, setSearch] = useState('')
 
-  // Every company, each one only once. Recomputed whenever contacts change,
-  // so a company typed into the form shows up in the filter right away.
-  const companies = [...new Set(contacts.map((contact) => contact.company))]
+  useEffect(() => {
+    Promise.all([fetchContacts(), fetchClients()])
+      .then(([contactList, clientList]) => {
+        setContacts(contactList)
+        setClients(clientList)
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false))
+  }, [])
 
-  function handleSave(newContact: Contact) {
-    setContacts([...contacts, newContact])
+  async function update(action: Promise<Contact>) {
+    try {
+      const updated = await action
+      setContacts((current) => applyPrimary(current, updated))
+      setError(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update the contact.')
+    }
+  }
+
+  function handleSaved(newContact: Contact) {
+    setContacts((current) => [...applyPrimary(current, newContact), newContact])
     setIsModalOpen(false)
   }
+
+  const visible = filterContacts(contacts, clientFilter, search)
 
   return (
     <div className="contacts-page">
 
       <div className="page-header">
-        <div>
-          <p className="page-description">
-            Manage the people you work with.
-          </p>
-        </div>
-
+        <p className="page-description">Manage the people you work with.</p>
         <button onClick={() => setIsModalOpen(true)}>+ Add Contact</button>
       </div>
 
@@ -135,67 +170,77 @@ function Contacts() {
         <input
           type="text"
           placeholder="Search contacts..."
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
         />
 
-        <select aria-label="Filter by company">
-          <option>All Companies</option>
-          {companies.map((company) => (
-            <option key={company}>{company}</option>
+        <select
+          aria-label="Filter by company"
+          value={clientFilter}
+          onChange={(event) => setClientFilter(event.target.value === 'all' ? 'all' : Number(event.target.value))}
+        >
+          <option value="all">All Companies</option>
+          {clients.map((client) => (
+            <option value={client.id} key={client.id}>{client.name}</option>
           ))}
         </select>
       </div>
 
+      {error && <div className="load-error" role="alert"><span>{error}</span></div>}
+
       <div className="contacts-table-container">
-
         <table className="contacts-table">
-
           <thead>
             <tr>
               <th>Name</th>
               <th>Company</th>
               <th>Role</th>
               <th>Contact</th>
+              <th>Last contacted</th>
+              <th></th>
             </tr>
           </thead>
 
           <tbody>
-            {contacts.map((contact) => (
+            {loading && <tr><td colSpan={6} className="table-empty">Loading contacts…</td></tr>}
+
+            {!loading && visible.length === 0 && (
+              <tr><td colSpan={6} className="table-empty">No contacts match.</td></tr>
+            )}
+
+            {visible.map((contact) => (
               <tr key={contact.id}>
                 <td>
-                  <div className="contact-name">
-                    {contact.name}
-                  </div>
+                  <div className="contact-name">{contact.name}</div>
+                  {contact.is_primary && <span className="primary-badge">Primary</span>}
                 </td>
-
-                <td>
-                  {contact.company}
-                </td>
-
-                <td>
-                  {contact.role}
-                </td>
-
+                <td>{contact.company}</td>
+                <td>{contact.role ?? '—'}</td>
                 <td>
                   <div className="contact-info">
-                    <span>{contact.email}</span>
-                    <span>{contact.phone}</span>
+                    <span>{contact.email ?? '—'}</span>
+                    <span>{contact.phone ?? ''}</span>
                   </div>
+                </td>
+                <td>{formatLastContacted(contact.last_contacted_on)}</td>
+                <td className="row-actions">
+                  {!contact.is_primary && (
+                    <button className="secondary-button" onClick={() => update(makePrimary(contact.id))}>
+                      Make primary
+                    </button>
+                  )}
+                  <button className="secondary-button" onClick={() => update(markContacted(contact.id))}>
+                    Contacted today
+                  </button>
                 </td>
               </tr>
             ))}
           </tbody>
-
         </table>
-
       </div>
 
       {isModalOpen && (
-        <AddContactModal
-          companies={companies}
-          nextId={Math.max(...contacts.map((contact) => contact.id)) + 1}
-          onClose={() => setIsModalOpen(false)}
-          onSave={handleSave}
-        />
+        <AddContactModal clients={clients} onClose={() => setIsModalOpen(false)} onSaved={handleSaved} />
       )}
 
     </div>
