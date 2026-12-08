@@ -1,32 +1,22 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
+import { fetchClients } from '../services/clientService'
+import type { Client } from '../services/clientService'
+import {
+  dateLabel,
+  downloadDocument,
+  fetchDocuments,
+  filterDocuments,
+  formatFileSize,
+  saveDocument,
+  setDocumentStatus,
+  uploadFile,
+  validateDocumentInput,
+  validateFile,
+} from '../services/documentService'
+import type { ClientDocument, DocumentStatus } from '../services/documentService'
 
-type DocumentStatus = 'received' | 'waiting' | 'missing' | 'expiring'
-
-type ClientDocument = {
-  id: number
-  name: string
-  category: string
-  client: string
-  status: DocumentStatus
-  fileName?: string
-  fileSize?: string
-  fileUrl?: string // prototype only: a temporary link to a file picked in this session
-  date: string
-}
-
-const initialDocuments: ClientDocument[] = [
-  { id: 1, name: 'Service agreement', category: 'Contract', client: 'ABC Manufacturing', status: 'received', fileName: 'service-agreement-abc.pdf', fileSize: '240 KB', date: 'Uploaded Sep 12' },
-  { id: 2, name: 'Signed job descriptions', category: 'Form', client: 'XYZ Logistics', status: 'waiting', date: 'Requested Sep 18' },
-  { id: 3, name: 'Business license', category: 'License', client: 'Global Foods', status: 'expiring', fileName: 'business-license.pdf', fileSize: '180 KB', date: 'Expires Oct 15' },
-  { id: 4, name: 'Insurance certificate', category: 'Insurance', client: 'ABC Manufacturing', status: 'received', fileName: 'insurance-certificate.pdf', fileSize: '310 KB', date: 'Uploaded Sep 20' },
-  { id: 5, name: 'Shift requirements', category: 'Form', client: 'Midwest Industries', status: 'waiting', date: 'Requested Sep 19' },
-  { id: 6, name: 'Service agreement', category: 'Contract', client: 'Acme Construction', status: 'missing', date: 'Due Oct 1' },
-  { id: 7, name: 'W-9 tax form', category: 'Tax', client: 'Acme Construction', status: 'missing', date: 'Due Oct 1' },
-  { id: 8, name: 'Candidate list', category: 'Report', client: 'ABC Manufacturing', status: 'received', fileName: 'candidate-list-sep.xlsx', fileSize: '85 KB', date: 'Uploaded Sep 26' },
-  { id: 9, name: "Workers' comp certificate", category: 'Insurance', client: 'Midwest Industries', status: 'expiring', fileName: 'workers-comp.pdf', fileSize: '205 KB', date: 'Expires Oct 10' },
-  { id: 10, name: 'Service agreement', category: 'Contract', client: 'Global Foods', status: 'received', fileName: 'service-agreement-gf.pdf', fileSize: '256 KB', date: 'Uploaded Aug 30' },
-]
+// documents page (ATL-8)
 
 const statusLabels: Record<DocumentStatus, string> = {
   received: 'Received',
@@ -35,53 +25,47 @@ const statusLabels: Record<DocumentStatus, string> = {
   expiring: 'Expiring soon',
 }
 
+const tabs: (DocumentStatus | 'all')[] = ['all', 'received', 'waiting', 'missing', 'expiring']
+
 const categories = ['Contract', 'Form', 'License', 'Insurance', 'Tax', 'Report', 'ID', 'Other']
 
-// 245760 -> "240 KB"
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024 * 1024) {
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-// Today's date as "Oct 22"
-function today(): string {
-  return new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-}
-
 type AddDocumentModalProps = {
-  clientNames: string[]
-  nextId: number
+  clients: Client[]
+  defaultClientId?: number
   onClose: () => void
-  onSave: (doc: ClientDocument) => void
+  onSaved: (doc: ClientDocument) => void
 }
 
-function AddDocumentModal({ clientNames, nextId, onClose, onSave }: AddDocumentModalProps) {
+export function AddDocumentModal({ clients, defaultClientId, onClose, onSaved }: AddDocumentModalProps) {
   const [file, setFile] = useState<File | null>(null)
+  const [errors, setErrors] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
 
-  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
-    setFile(event.target.files?.[0] ?? null)
-  }
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-
     const form = new FormData(event.currentTarget)
 
-    const newDocument: ClientDocument = {
-      id: nextId,
-      name: String(form.get('name')).trim(),
-      category: String(form.get('category')),
-      client: String(form.get('client')).trim(),
-      status: file ? 'received' : (form.get('status') as DocumentStatus),
-      fileName: file?.name,
-      fileSize: file ? formatFileSize(file.size) : undefined,
-      fileUrl: file ? URL.createObjectURL(file) : undefined,
-      date: file ? `Uploaded ${today()}` : `Requested ${today()}`,
+    const input = {
+      clientId: String(form.get('client') ?? ''),
+      name: String(form.get('name') ?? ''),
+      category: String(form.get('category') ?? 'Other'),
+      status: (form.get('status') ?? 'missing') as 'waiting' | 'missing',
+      file,
     }
 
-    onSave(newDocument)
+    const problems = validateDocumentInput(input)
+    if (problems.length > 0) {
+      setErrors(problems)
+      return
+    }
+
+    setSaving(true)
+    try {
+      onSaved(await saveDocument(input))
+    } catch (err) {
+      setErrors([err instanceof Error ? err.message : 'Could not save the document.'])
+      setSaving(false)
+    }
   }
 
   return (
@@ -97,29 +81,27 @@ function AddDocumentModal({ clientNames, nextId, onClose, onSave }: AddDocumentM
           <button className="modal-close" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="modal-body">
+            {errors.length > 0 && (
+              <ul className="form-errors" role="alert">
+                {errors.map((error) => <li key={error}>{error}</li>)}
+              </ul>
+            )}
+
             <div className="form-field">
               <label htmlFor="document-client">Client</label>
-              <input
-                id="document-client"
-                name="client"
-                type="text"
-                list="document-client-options"
-                placeholder="Start typing or pick a client"
-                required
-                autoFocus
-              />
-              <datalist id="document-client-options">
-                {clientNames.map((name) => (
-                  <option value={name} key={name} />
+              <select id="document-client" name="client" defaultValue={defaultClientId ?? ''}>
+                <option value="">Pick a client</option>
+                {clients.map((client) => (
+                  <option value={client.id} key={client.id}>{client.name}</option>
                 ))}
-              </datalist>
+              </select>
             </div>
 
             <div className="form-field">
               <label htmlFor="document-name">Document name</label>
-              <input id="document-name" name="name" type="text" placeholder="e.g. Signed job descriptions" required />
+              <input id="document-name" name="name" type="text" maxLength={200} placeholder="e.g. Signed job descriptions" />
             </div>
 
             <div className="form-field">
@@ -132,19 +114,15 @@ function AddDocumentModal({ clientNames, nextId, onClose, onSave }: AddDocumentM
             </div>
 
             <div className="form-field">
-              <label htmlFor="document-file">File (optional)</label>
+              <label htmlFor="document-file">File (optional, PDF or image, up to 5 MB)</label>
               <input
                 id="document-file"
                 type="file"
                 className="file-input"
-                accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png"
-                onChange={handleFileChange}
+                accept=".pdf,.png,.jpg,.jpeg"
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setFile(event.target.files?.[0] ?? null)}
               />
-              {file && (
-                <span className="file-picked">
-                  {file.name}, {formatFileSize(file.size)}
-                </span>
-              )}
+              {file && <span className="file-picked">{file.name}, {formatFileSize(file.size)}</span>}
             </div>
 
             {!file && (
@@ -160,7 +138,9 @@ function AddDocumentModal({ clientNames, nextId, onClose, onSave }: AddDocumentM
 
           <div className="modal-footer">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-            <button type="submit">{file ? 'Upload document' : 'Add to checklist'}</button>
+            <button type="submit" disabled={saving}>
+              {saving ? 'Saving…' : file ? 'Upload document' : 'Add to checklist'}
+            </button>
           </div>
         </form>
       </div>
@@ -168,50 +148,143 @@ function AddDocumentModal({ clientNames, nextId, onClose, onSave }: AddDocumentM
   )
 }
 
+type DocumentRowProps = {
+  doc: ClientDocument
+  onChanged: (doc: ClientDocument) => void
+  onError: (message: string) => void
+}
+
+// one row, used here and on the client page
+export function DocumentRow({ doc, onChanged, onError }: DocumentRowProps) {
+  async function run(action: () => Promise<ClientDocument | void>) {
+    try {
+      const result = await action()
+      if (result) onChanged(result)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Something went wrong.')
+    }
+  }
+
+  function handlePick(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const problem = validateFile(file)
+    if (problem) {
+      onError(problem)
+      return
+    }
+    run(() => uploadFile(doc.id, file))
+  }
+
+  return (
+    <tr>
+      <td>
+        <div className="document-name">{doc.name}</div>
+        <div className="document-category">{doc.category}</div>
+      </td>
+
+      <td>
+        <span className={`status-badge status-${doc.status}`}>{statusLabels[doc.status]}</span>
+      </td>
+
+      <td>
+        {doc.file_name ? (
+          <>
+            <div className="file-name">{doc.file_name}</div>
+            <div className="file-size">{formatFileSize(doc.file_size_bytes)}</div>
+          </>
+        ) : (
+          <span className="file-empty">No file yet</span>
+        )}
+      </td>
+
+      <td>{dateLabel(doc)}</td>
+
+      <td className="row-actions">
+        {doc.has_file && (
+          <button className="secondary-button" onClick={() => run(() => downloadDocument(doc))}>Download</button>
+        )}
+        <label className="secondary-button upload-button">
+          {doc.has_file ? 'Replace' : 'Upload'}
+          <input type="file" accept=".pdf,.png,.jpg,.jpeg" hidden onChange={handlePick} />
+        </label>
+        {doc.status === 'missing' && (
+          <button className="secondary-button" onClick={() => run(() => setDocumentStatus(doc.id, 'waiting'))}>Requested</button>
+        )}
+      </td>
+    </tr>
+  )
+}
+
 function Documents() {
-  const [documents, setDocuments] = useState<ClientDocument[]>(initialDocuments)
+  const [documents, setDocuments] = useState<ClientDocument[]>([])
+  const [clients, setClients] = useState<Client[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [tab, setTab] = useState<DocumentStatus | 'all'>('all')
+  const [search, setSearch] = useState('')
   const [isModalOpen, setIsModalOpen] = useState(false)
 
-  // Every client name, each one only once:
-  // ['ABC Manufacturing', 'XYZ Logistics', 'Global Foods', ...]
-  const clientNames = [...new Set(documents.map((doc) => doc.client))]
+  useEffect(() => {
+    Promise.all([fetchDocuments(), fetchClients()])
+      .then(([docList, clientList]) => {
+        setDocuments(docList)
+        setClients(clientList)
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false))
+  }, [])
 
-  function handleSave(newDocument: ClientDocument) {
-    setDocuments([...documents, newDocument])
+  function replaceDoc(updated: ClientDocument) {
+    setDocuments((current) => current.map((d) => (d.id === updated.id ? updated : d)))
+    setError(null)
+  }
+
+  function handleSaved(newDoc: ClientDocument) {
+    setDocuments([...documents, newDoc])
     setIsModalOpen(false)
   }
+
+  const visible = filterDocuments(documents, tab, search)
+  const clientNames = [...new Set(visible.map((doc) => doc.client))]
 
   return (
     <div className="documents-page">
 
       <div className="page-header">
-        <p className="page-description">
-          Paperwork for every client, and what's still missing.
-        </p>
-
+        <p className="page-description">Paperwork for every client, and what's still missing.</p>
         <button onClick={() => setIsModalOpen(true)}>+ Upload Document</button>
       </div>
 
       <div className="page-toolbar">
         <div className="status-tabs">
-          <button className="status-tab active">All</button>
-          <button className="status-tab">Received</button>
-          <button className="status-tab">Waiting on client</button>
-          <button className="status-tab">Missing</button>
-          <button className="status-tab">Expiring soon</button>
+          {tabs.map((value) => (
+            <button key={value} className={`status-tab${tab === value ? ' active' : ''}`} onClick={() => setTab(value)}>
+              {value === 'all' ? 'All' : statusLabels[value]}
+            </button>
+          ))}
         </div>
 
-        <input type="text" placeholder="Search documents..." />
+        <input
+          type="text"
+          placeholder="Search documents..."
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
       </div>
 
+      {error && <div className="load-error" role="alert"><span>{error}</span></div>}
+      {loading && <p className="table-empty">Loading documents…</p>}
+      {!loading && visible.length === 0 && <p className="table-empty">No documents match.</p>}
+
       {clientNames.map((clientName) => {
-        const clientDocs = documents.filter((doc) => doc.client === clientName)
+        const clientDocs = visible.filter((doc) => doc.client === clientName)
 
         return (
           <section className="document-group" key={clientName}>
             <div className="document-group-header">
               <h3>{clientName}</h3>
-
               <span className="document-group-count">
                 {clientDocs.length} {clientDocs.length === 1 ? 'document' : 'documents'}
               </span>
@@ -228,51 +301,9 @@ function Documents() {
                     <th></th>
                   </tr>
                 </thead>
-
                 <tbody>
                   {clientDocs.map((doc) => (
-                    <tr key={doc.id}>
-                      <td>
-                        <div className="document-name">{doc.name}</div>
-                        <div className="document-category">{doc.category}</div>
-                      </td>
-
-                      <td>
-                        <span className={`status-badge status-${doc.status}`}>
-                          {statusLabels[doc.status]}
-                        </span>
-                      </td>
-
-                      <td>
-                        {doc.fileName ? (
-                          <>
-                            <div className="file-name">{doc.fileName}</div>
-                            <div className="file-size">{doc.fileSize}</div>
-                          </>
-                        ) : (
-                          <span className="file-empty">No file yet</span>
-                        )}
-                      </td>
-
-                      <td>{doc.date}</td>
-
-                      <td>
-                        {doc.fileUrl ? (
-                          <a
-                            className="secondary-button"
-                            href={doc.fileUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            View
-                          </a>
-                        ) : (
-                          <button className="secondary-button">
-                            {doc.fileName ? 'View' : 'Upload'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
+                    <DocumentRow key={doc.id} doc={doc} onChanged={replaceDoc} onError={setError} />
                   ))}
                 </tbody>
               </table>
@@ -282,12 +313,7 @@ function Documents() {
       })}
 
       {isModalOpen && (
-        <AddDocumentModal
-          clientNames={clientNames}
-          nextId={Math.max(...documents.map((doc) => doc.id)) + 1}
-          onClose={() => setIsModalOpen(false)}
-          onSave={handleSave}
-        />
+        <AddDocumentModal clients={clients} onClose={() => setIsModalOpen(false)} onSaved={handleSaved} />
       )}
 
     </div>

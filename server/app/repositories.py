@@ -1,11 +1,19 @@
-"""Repository pattern: all SQL for users and clients lives here.
+"""Repository pattern: the SQL for users, clients, tasks, contacts, follow-ups and documents.
 
 Routes call these functions with an open connection instead of writing SQL
 themselves. That keeps the route layer about HTTP (status codes, JSON) and
 this layer about data, and it lets tests swap in a fake repository.
 """
 
-from app.schemas import ClientCreate, ContactCreate, FollowUpCreate, TaskCreate, TaskStatusUpdate
+from app.schemas import (
+    ClientCreate,
+    ContactCreate,
+    DocumentCreate,
+    DocumentStatusUpdate,
+    FollowUpCreate,
+    TaskCreate,
+    TaskStatusUpdate,
+)
 
 # Shared SELECT so the list and a newly created client come back in the same shape.
 CLIENT_SELECT = """
@@ -265,3 +273,80 @@ def complete_follow_up(conn, follow_up_id: int) -> dict | None:
             return None
         conn.execute("UPDATE contacts SET last_contacted_on = CURRENT_DATE WHERE id = %s", (row["contact_id"],))
     return get_follow_up(conn, follow_up_id)
+
+
+# never selects file_data, the list would get huge. has_file says if there's something to download
+DOCUMENT_SELECT = """
+    SELECT
+        d.id,
+        d.name,
+        d.category,
+        d.file_name,
+        d.file_size_bytes,
+        d.content_type,
+        (d.file_data IS NOT NULL) AS has_file,
+        d.requested_on,
+        d.uploaded_on,
+        d.expires_on,
+        c.id   AS client_id,
+        c.name AS client,
+        CASE
+            WHEN d.status = 'received'
+             AND d.expires_on IS NOT NULL
+             AND d.expires_on <= CURRENT_DATE + 30 THEN 'expiring'
+            ELSE d.status
+        END AS status
+    FROM documents d
+    JOIN clients c ON c.id = d.client_id
+"""
+
+
+def list_documents(conn, client_id: int | None = None) -> list[dict]:
+    if client_id is None:
+        return conn.execute(DOCUMENT_SELECT + " ORDER BY c.name, d.name").fetchall()
+    return conn.execute(DOCUMENT_SELECT + " WHERE d.client_id = %s ORDER BY d.name", (client_id,)).fetchall()
+
+
+def get_document(conn, document_id: int) -> dict | None:
+    return conn.execute(DOCUMENT_SELECT + " WHERE d.id = %s", (document_id,)).fetchone()
+
+
+def create_document(conn, document: DocumentCreate) -> dict:
+    row = conn.execute(
+        """
+        INSERT INTO documents (client_id, name, category, status, requested_on, expires_on)
+        VALUES (%s, %s, %s, %s, CURRENT_DATE, %s)
+        RETURNING id
+        """,
+        (document.client_id, document.name, document.category, document.status, document.expires_on),
+    ).fetchone()
+    return get_document(conn, row["id"])
+
+
+def update_document_status(conn, document_id: int, update: DocumentStatusUpdate) -> dict | None:
+    row = conn.execute(
+        "UPDATE documents SET status = %s WHERE id = %s RETURNING id", (update.status, document_id)
+    ).fetchone()
+    return None if row is None else get_document(conn, document_id)
+
+
+def save_document_file(conn, document_id: int, file_name: str, content_type: str, data: bytes) -> dict | None:
+    """Store the upload and mark the document received."""
+    row = conn.execute(
+        """
+        UPDATE documents
+           SET file_name = %s, file_size_bytes = %s, content_type = %s, file_data = %s,
+               uploaded_on = CURRENT_DATE, status = 'received'
+         WHERE id = %s
+        RETURNING id
+        """,
+        (file_name, len(data), content_type, data, document_id),
+    ).fetchone()
+    return None if row is None else get_document(conn, document_id)
+
+
+def get_document_file(conn, document_id: int) -> dict | None:
+    return conn.execute(
+        "SELECT file_name, content_type, file_data FROM documents WHERE id = %s AND file_data IS NOT NULL",
+        (document_id,),
+    ).fetchone()
