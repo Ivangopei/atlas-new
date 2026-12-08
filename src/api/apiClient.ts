@@ -60,7 +60,8 @@ export function errorMessageFrom(body: unknown, status: number): string {
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('Accept', 'application/json')
-  if (options.body) headers.set('Content-Type', 'application/json')
+  // FormData (file uploads) sets its own content type with the boundary
+  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
 
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -90,4 +91,24 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
 
   return body as T
+}
+
+// for file downloads: same auth + error handling, but returns the raw file
+export async function apiDownload(path: string): Promise<Blob> {
+  const token = getToken()
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+  } catch {
+    throw new ApiError(0, 'Could not reach the server. Check your connection and try again.')
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) onUnauthorized()
+    const body: unknown = await response.json().catch(() => null)
+    throw new ApiError(response.status, errorMessageFrom(body, response.status))
+  }
+  return response.blob()
 }

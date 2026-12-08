@@ -94,7 +94,8 @@ CREATE TABLE documents (
   status           TEXT NOT NULL CHECK (status IN ('received', 'waiting', 'missing')),
   file_name        TEXT,
   file_size_bytes  INTEGER,
-  file_path        TEXT,      
+  content_type     TEXT,
+  file_data        BYTEA,     -- the uploaded file itself (ATL-8)
   requested_on     DATE,
   uploaded_on      DATE,
   expires_on       DATE

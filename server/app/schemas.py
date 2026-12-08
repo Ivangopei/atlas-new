@@ -16,6 +16,7 @@ ClientStatus = Literal["active", "waiting", "onboarding"]
 TaskStatus = Literal["todo", "in-progress", "waiting", "done"]
 TaskPriority = Literal["high", "medium", "low"]
 FollowUpMethod = Literal["call", "email", "meeting"]
+DocumentStatus = Literal["received", "waiting", "missing"]
 
 
 def _clean(value: str | None) -> str | None:
@@ -171,3 +172,25 @@ class FollowUpCreate(BaseModel):
         if value.tzinfo is None:
             raise ValueError("Due date needs a timezone.")
         return value
+
+
+class DocumentCreate(BaseModel):
+    """ATL-8: a document on a client's checklist. The file itself is uploaded separately."""
+
+    client_id: int
+    name: str = Field(max_length=200)
+    category: str = Field(default="Other", max_length=50)
+    status: DocumentStatus = "missing"
+    expires_on: date | None = None
+
+    @field_validator("name", "category")
+    @classmethod
+    def required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Name and category are required.")
+        return value
+
+
+class DocumentStatusUpdate(BaseModel):
+    status: DocumentStatus

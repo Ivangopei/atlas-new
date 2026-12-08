@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiRequest, errorMessageFrom, setToken, setUnauthorizedHandler } from './apiClient'
+import { ApiError, apiDownload, apiRequest, errorMessageFrom, setToken, setUnauthorizedHandler } from './apiClient'
 
 // Small in-memory localStorage so the token functions work under Node.
 beforeEach(() => {
@@ -89,5 +89,43 @@ describe('apiRequest', () => {
   it('reports a network failure clearly', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
     await expect(apiRequest('/api/clients')).rejects.toMatchObject({ status: 0 })
+  })
+})
+
+describe('file uploads and downloads (ATL-8)', () => {
+  it('lets the browser set the content type for FormData', async () => {
+    const fetchMock = mockFetch(200, { id: 1 })
+    const body = new FormData()
+    body.append('file', new Blob(['%PDF']), 'a.pdf')
+
+    await apiRequest('/api/documents/1/file', { method: 'POST', body })
+
+    const headers = fetchMock.mock.calls[0][1].headers as Headers
+    expect(headers.get('Content-Type')).toBeNull()
+  })
+
+  it('downloads with the token and returns the file', async () => {
+    setToken('abc')
+    const fetchMock = vi.fn().mockResolvedValue(new Response('%PDF-1.4', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const blob = await apiDownload('/api/documents/1/file')
+
+    expect(await blob.text()).toBe('%PDF-1.4')
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer abc' })
+  })
+
+  it('turns a missing file into a readable error', async () => {
+    mockFetch(404, { detail: 'No file uploaded for this document.' })
+    await expect(apiDownload('/api/documents/1/file')).rejects.toThrow('No file uploaded for this document.')
+  })
+
+  it('signs out when the download gets a 401', async () => {
+    const signOut = vi.fn()
+    setUnauthorizedHandler(signOut)
+    mockFetch(401, { detail: 'Not signed in.' })
+
+    await expect(apiDownload('/api/documents/1/file')).rejects.toBeInstanceOf(ApiError)
+    expect(signOut).toHaveBeenCalled()
   })
 })
